@@ -12,11 +12,11 @@ CUDA-aware OpenMPI does not support NVIDIA gaming GPUs. Since the software is cl
 
 ## Build
 
-Ensure the LAMMPS version is `stable_2Aug2023_update3`. You can easily switch the version using Git. After switching the version, run `sevenn patch_lammps` with the LAMMPS directory path as an argument.
+Ensure the LAMMPS version is `stable_2Aug2023_update3`. The patch is also checked on `stable_29Aug2024_update4`, `stable_22Jul2025_update6`, `stable_30Sep2026_update1`, `patch_2Sep2026` and `patch_13Nov2026`. You can easily switch the version using Git. After switching the version, run `sevenn patch_lammps` with the LAMMPS directory path as an argument.
 
 ```bash
 git clone https://github.com/lammps/lammps.git lammps_sevenn --branch stable_2Aug2023_update3 --depth=1
-sevenn patch_lammps ./lammps_sevenn {--enable_flash} {--enable_oeq} {--d3}
+sevenn patch_lammps ./lammps_sevenn {--enable_flash} {--enable_oeq} {--jet} {--d3}
 ```
 You can refer to `sevenn/pair_e3gnn/patch_lammps.sh` for details of the patch process.
 
@@ -25,6 +25,8 @@ You can refer to `sevenn/pair_e3gnn/patch_lammps.sh` for details of the patch pr
 (Optional) Add `--enable_flash` option to accelerate SevenNet for LAMMPS using flashTP. You must preinstall [flashTP](accelerator.md#flashtp) before building LAMMPS with flashTP.
 
 (Optional) Add `--enable_oeq` option to accelerate SevenNet for LAMMPS using OpenEquivariance. You must preinstall [OpenEquivariance](accelerator.md#openequivariance) before building LAMMPS with OpenEquivariance.
+
+(Optional) Add `--jet` option to accelerate SevenNet for LAMMPS using JET. You must preinstall [JET](accelerator.md#jet) before building LAMMPS with JET.
 :::
 
 ### (Optional) Build with GPU-D3 pair style
@@ -78,9 +80,22 @@ pair_style  e3gnn
 pair_coeff  * * {path to serial model} {space separated chemical species}
 ```
 
-With one CUDA rank, `e3gnn` replays the model and its force derivative for
-repeated input shapes. Use `pair_style e3gnn disable_cuda_graph` to run eagerly.
+On CUDA, `e3gnn` replays the whole step (model, force and virial) as one CUDA
+graph. Use `pair_style e3gnn disable_cuda_graph` to run eagerly.
 FlashTP models use eager execution.
+
+A model deployed with `sevenn get_model --enable_jet` uses the same `e3gnn`
+pair style (`jet/e3gnn` is an alias) and builds its neighbor and edge lists on
+the GPU.
+
+`e3gnn` also runs on several MPI ranks (`mpirun -np N lmp ...`): each rank
+evaluates its own atoms plus a halo of `num_conv` hops. This needs an
+orthogonal box, `newton on` and consecutive atom IDs. All ranks use the first
+visible GPU; use `e3gnn/parallel` for multi-GPU MD.
+
+Environment variables for debugging: `SEVENN_CUDA_GRAPH=0`, `SEVENN_GPU_NLIST=0`,
+`SEVENN_GPU_EDGES=0`, `SEVENN_FUSED_FORCE=0` (each turns one GPU path off) and
+`SEVENN_TIMING=1`.
 
 :::{note}
 If the LAMMPS is built with GPU-D3 pair style, you can combine SevenNet with D3 through the `pair/hybrid` command as the example below. For detailed instruction about parameters, supporting functionals and damping types, refer to {doc}`../user_guide/d3`.
@@ -89,6 +104,7 @@ pair_style hybrid/overlay e3gnn d3 9000 1600 damp_bj pbe
 pair_coeff      * * e3gnn {path to serial model} {space separated chemical species}
 pair_coeff      * * d3    {space separated chemical species}
 ```
+`jet/d3` takes the same arguments as `d3`. With `pair_style hybrid/overlay e3gnn jet/d3 ...`, `e3gnn` launches the D3 work before its own.
 :::
 
 ### Multi-GPU MD
@@ -116,6 +132,10 @@ the captured forward and backward calculations.
 
 Both pair styles expose SevenNet per-atom virials through
 `compute stress/atom NULL pair`.
+
+:::{note}
+`e3gnn/parallel` keeps its edge arrays on the stack. If it stops with a segmentation fault at the first step of a large system, raise the stack limit (`ulimit -s unlimited`).
+:::
 
 The number of message-passing layers corresponds to the number of `*.pt` files in the `./deployed_parallel` directory.
 

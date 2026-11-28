@@ -14,10 +14,15 @@ All notable changes to this project will be documented in this file.
 - Supported CUDA LunaTP models use fused inference kernels by default in ASE and in both single- and multi-rank ML-IAP.
 - Compatible radial MLPs in ASE and ML-IAP use cubic Hermite interpolation on 2,048 knots from 0 Å to the model cutoff by default. Interpolation is independent of the tensor-product backend and fusion.
 - `SEVENN_MLIAP_MEMORY_REPORT=1` reports peak Torch GPU memory. `SEVENN_CUDA_MEMORY_FRACTION` limits per-process allocation.
+- Support JET (`enable_jet`, [jet_mlip](https://github.com/yanselmo-jk/jet-mlips)) for LAMMPS Torch (`e3gnn`, `e3gnn/parallel`): `sevenn get_model --enable_jet`, `sevenn patch_lammps --jet`.
+- `pair_style jet/d3`: tiled GPU D3 (zero and BJ damping, `custom s6 s8 a1 a2`, several MPI ranks), installed with `d3` by `sevenn patch_lammps --d3`.
+- `pair_style e3gnn` runs on several MPI ranks (halo of `num_conv` hops per rank, orthogonal boxes).
 
 ### Changed
 - The default dtype of the rescale layer is changed to double precision. Use the `SEVENN_SHIFT_SCALE_DTYPE` environment variable for backward single-precision compatibility.
 - The recommended LAMMPS ML-IAP version is bumped to `stable_22Jul2025_update4`.
+- `pair_style e3gnn` replays the whole step (model, force and virial) as one CUDA graph. FlashTP models still run eagerly.
+- `sevenn patch_lammps` no longer replaces LAMMPS's `comm_brick.cpp/.h`, and its CMake changes are appended only. Checked on LAMMPS `stable_2Aug2023_update3`, `stable_29Aug2024_update4`, `stable_22Jul2025_update6`, `stable_30Sep2026_update1`, `patch_2Sep2026` and `patch_13Nov2026`.
 
 ### Fixed
 - Fix incorrect `e3gnn/parallel` results on MPI grids with an unsplit middle axis (e.g., `2 1 2`).
