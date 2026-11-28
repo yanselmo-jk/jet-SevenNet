@@ -236,7 +236,8 @@ if [ ${#optional_libs[@]} -gt 0 ]; then
         done
         echo "    Python3::Python"
         echo ")"
-        echo "set_property(TARGET lammps APPEND PROPERTY"
+        # lmp too: a "-Wl," token is not a library to CMake, so it adds no rpath
+        echo "set_property(TARGET lammps lmp APPEND PROPERTY"
         echo "    BUILD_RPATH \"$rpath_joined\""
         echo ")"
     } >> $lammps_root/cmake/CMakeLists.txt

@@ -66,6 +66,23 @@ def serial_potential_path_flash(tmp_path_factory):
     return pot_path
 
 
+def is_jet_built():
+    try:
+        import jet_mlip
+    except ImportError:
+        return False
+    return jet_mlip._C_PATH is not None
+
+
+@pytest.fixture(scope='module')
+def serial_potential_path_jet(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp('serial_potential_jet')
+    pot_path = str(tmp / 'deployed_serial.pt')
+    # exact radial MLP: comparable with the e3nn reference at the usual tolerance
+    deploy(cp_7net0_path, pot_path, use_jet=True, radial_table=0)
+    return pot_path
+
+
 @pytest.fixture(scope='module')
 def serial_potential_path_oeq(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('serial_potential_oeq')
@@ -454,6 +471,50 @@ def test_serial_flash(
     )
     atoms.calc = ref_7net0_calculator
     assert_atoms(atoms, atoms_lammps, atol=1e-5)
+
+
+@pytest.mark.skipif(not is_jet_built(), reason='jet not available')
+@pytest.mark.parametrize(
+    'system',
+    ['bulk', 'surface'],
+)
+def test_serial_jet(
+    system, serial_potential_path_jet, ref_7net0_calculator, lammps_cmd, tmp_path
+):
+    atoms = get_system(system)
+    atoms_lammps = serial_lammps_run(
+        atoms=atoms,
+        potential=serial_potential_path_jet,
+        wd=tmp_path,
+        test_name='serial jet lmp test',
+        lammps_cmd=lammps_cmd,
+    )
+    atoms.calc = ref_7net0_calculator
+    assert_atoms(atoms, atoms_lammps, atol=1e-5)
+
+
+@pytest.mark.skipif(not is_jet_built(), reason='jet not available')
+@pytest.mark.parametrize(
+    'system',
+    ['bulk', 'surface'],
+)
+def test_serial_stress_jet(
+    system,
+    serial_potential_path_jet,
+    ref_7net0_stress_calculator,
+    lammps_cmd,
+    tmp_path
+):
+    atoms = get_system(system)
+    atoms_lammps = serial_stress_lammps_run(
+        atoms=atoms,
+        potential=serial_potential_path_jet,
+        wd=tmp_path,
+        test_name='serial jet stress lmp test',
+        lammps_cmd=lammps_cmd,
+    )
+    atoms.calc = ref_7net0_stress_calculator
+    assert_atoms(atoms, atoms_lammps, atol=1e-5, check_atomic_stress=True)
 
 
 @pytest.mark.parametrize(
