@@ -13,6 +13,7 @@ See the README file in the top-level LAMMPS directory.
 
 #ifdef PAIR_CLASS
 PairStyle(e3gnn/parallel, PairE3GNNParallel)
+PairStyle(jet/e3gnn/parallel, PairE3GNNParallel)
 
 #else
 
@@ -51,6 +52,11 @@ private:
 
   void comm_preprocess();
   bool comm_preprocess_done = false;
+
+  // per-layer node feature exchange over CommBrick's swap tables
+  class CommBrick *get_comm_brick();
+  void forward_comm_gnn();
+  void reverse_comm_gnn();
 
   // temporary variables holds for each compute step
   // Relay slots of x_comm (atoms passed on to another rank but outside this

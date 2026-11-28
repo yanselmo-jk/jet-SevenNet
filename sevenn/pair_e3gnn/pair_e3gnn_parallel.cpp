@@ -45,6 +45,7 @@
 #include "pair_e3gnn_parallel.h"
 #include "graph_stage.h"
 #include <cassert>
+#include <typeinfo>
 
 #ifdef OMPI_MPI_H
 #include "mpi-ext.h" //This should be included after mpi.h which is included in pair.h
@@ -57,6 +58,122 @@ extern void pair_e3gnn_oeq_register_autograd();
 
 #define INTEGER_TYPE torch::TensorOptions().dtype(torch::kInt64)
 #define FLOAT_TYPE torch::TensorOptions().dtype(torch::kFloat)
+
+// CommBrick keeps its swap tables protected. Deriving a class that is never
+// instantiated lets us form pointers to those members legally, so the two
+// comm loops below can read them from the stock comm_brick.h of any LAMMPS
+// version instead of shipping a patched copy of comm_brick.*.
+struct CommBrickAccess : CommBrick {
+  static int CommBrick::*nswap_() { return &CommBrickAccess::nswap; }
+  static int *CommBrick::*sendnum_() { return &CommBrickAccess::sendnum; }
+  static int *CommBrick::*recvnum_() { return &CommBrickAccess::recvnum; }
+  static int *CommBrick::*sendproc_() { return &CommBrickAccess::sendproc; }
+  static int *CommBrick::*recvproc_() { return &CommBrickAccess::recvproc; }
+  static int *CommBrick::*firstrecv_() { return &CommBrickAccess::firstrecv; }
+  static int **CommBrick::*sendlist_() { return &CommBrickAccess::sendlist; }
+  static int CommBrick::*maxsend_() { return &CommBrickAccess::maxsend; }
+  static int CommBrick::*maxrecv_() { return &CommBrickAccess::maxrecv; }
+  static int CommBrick::*bufextra_() { return &CommBrickAccess::bufextra; }
+  static double *CommBrick::*buf_send_() { return &CommBrickAccess::buf_send; }
+  static double *CommBrick::*buf_recv_() { return &CommBrickAccess::buf_recv; }
+};
+
+// The plain brick comm keeps its swap tables on the host. CommKokkos (used
+// with -k on) derives from CommBrick but may leave the host sendlist stale,
+// so only the exact CommBrick class is accepted.
+CommBrick *PairE3GNNParallel::get_comm_brick() {
+  if (typeid(*comm) != typeid(CommBrick)) {
+    error->all(FLERR, "e3gnn/parallel requires comm_style brick without the "
+                      "KOKKOS package enabled (-k on)");
+  }
+  return static_cast<CommBrick *>(comm);
+}
+
+void PairE3GNNParallel::forward_comm_gnn() {
+  CommBrick *cb = get_comm_brick();
+  const int nswap = cb->*CommBrickAccess::nswap_();
+  const int *sendnum = cb->*CommBrickAccess::sendnum_();
+  const int *recvnum = cb->*CommBrickAccess::recvnum_();
+  const int *sendproc = cb->*CommBrickAccess::sendproc_();
+  const int *recvproc = cb->*CommBrickAccess::recvproc_();
+  const int *firstrecv = cb->*CommBrickAccess::firstrecv_();
+  int **sendlist = cb->*CommBrickAccess::sendlist_();
+  int iswap, n;
+  MPI_Request request;
+
+  const int nsize = x_dim;
+  float *buf_send_, *buf_recv_;
+  if (use_cuda_mpi) {
+    DeviceBuffManager::getInstance().get_buffer(
+        cb->*CommBrickAccess::maxsend_() + cb->*CommBrickAccess::bufextra_(),
+        cb->*CommBrickAccess::maxrecv_(), buf_send_, buf_recv_);
+  } else {
+    buf_send_ = reinterpret_cast<float *>(cb->*CommBrickAccess::buf_send_());
+    buf_recv_ = reinterpret_cast<float *>(cb->*CommBrickAccess::buf_recv_());
+  }
+  if (!comm_preprocess_done) {
+    notify_proc_ids(sendproc, recvproc);
+  }
+  if (nswap > 6)
+    error->all(FLERR, "PairE3GNNParallel: Cell size is too small. Please use a "
+                      "single GPU or make a supercell");
+
+  for (iswap = 0; iswap < nswap; iswap++) {
+    if (sendproc[iswap] == comm->me) continue;
+
+    if (!comm_preprocess_done) {
+      pack_forward_init(sendnum[iswap], sendlist[iswap], iswap);
+      unpack_forward_init(recvnum[iswap], firstrecv[iswap], iswap);
+    } else {
+      n = pack_forward_comm_gnn(buf_send_, iswap);
+
+      if (recvnum[iswap])
+        MPI_Irecv(buf_recv_, nsize * recvnum[iswap], MPI_FLOAT, recvproc[iswap],
+                  0, world, &request);
+      if (sendnum[iswap])
+        MPI_Send(buf_send_, n, MPI_FLOAT, sendproc[iswap], 0, world);
+      if (recvnum[iswap]) MPI_Wait(&request, MPI_STATUS_IGNORE);
+
+      unpack_forward_comm_gnn(buf_recv_, iswap);
+    }
+  }
+}
+
+void PairE3GNNParallel::reverse_comm_gnn() {
+  CommBrick *cb = get_comm_brick();
+  const int nswap = cb->*CommBrickAccess::nswap_();
+  const int *sendnum = cb->*CommBrickAccess::sendnum_();
+  const int *recvnum = cb->*CommBrickAccess::recvnum_();
+  const int *sendproc = cb->*CommBrickAccess::sendproc_();
+  const int *recvproc = cb->*CommBrickAccess::recvproc_();
+  int iswap, n;
+  MPI_Request request;
+
+  const int nsize = x_dim;
+  float *buf_send_, *buf_recv_;
+  if (use_cuda_mpi) {
+    DeviceBuffManager::getInstance().get_buffer(
+        cb->*CommBrickAccess::maxsend_() + cb->*CommBrickAccess::bufextra_(),
+        cb->*CommBrickAccess::maxrecv_(), buf_send_, buf_recv_);
+  } else {
+    buf_send_ = reinterpret_cast<float *>(cb->*CommBrickAccess::buf_send_());
+    buf_recv_ = reinterpret_cast<float *>(cb->*CommBrickAccess::buf_recv_());
+  }
+
+  for (iswap = nswap - 1; iswap >= 0; iswap--) {
+    if (sendproc[iswap] == comm->me) continue;
+    n = pack_reverse_comm_gnn(buf_send_, iswap);
+
+    if (sendnum[iswap])
+      MPI_Irecv(buf_recv_, nsize * sendnum[iswap], MPI_FLOAT, sendproc[iswap],
+                0, world, &request);
+    if (recvnum[iswap])
+      MPI_Send(buf_send_, n, MPI_FLOAT, recvproc[iswap], 0, world);
+    if (sendnum[iswap]) MPI_Wait(&request, MPI_STATUS_IGNORE);
+
+    unpack_reverse_comm_gnn(buf_recv_, iswap);
+  }
+}
 
 DeviceBuffManager &DeviceBuffManager::getInstance() {
   static DeviceBuffManager instance;
@@ -198,11 +315,7 @@ void PairE3GNNParallel::compute(int eflag, int vflag) {
   int *ilist = list->ilist;
   int inum = list->inum;
 
-  CommBrick *comm_brick = dynamic_cast<CommBrick *>(comm);
-  if (comm_brick == nullptr) {
-    error->all(FLERR, "e3gnn/parallel: comm style should be brick & from "
-                      "modified code of comm_brick");
-  }
+  get_comm_brick(); // fail early on an unsupported comm style
 
   tagint *tag = atom->tag;
   tag_to_graph_idx.assign(atom->natoms + 1, -1);
@@ -343,7 +456,7 @@ void PairE3GNNParallel::compute(int eflag, int vflag) {
     auto ghost_and_extra_x = torch::zeros({ghost_node_num + extra_size, x_dim},
                                           FLOAT_TYPE.device(device));
     x_comm = torch::cat({x_local, ghost_and_extra_x}, 0).to(device_comm);
-    comm_brick->forward_comm(this); // populate x_ghost by communication
+    forward_comm_gnn(); // populate x_ghost by communication
 
     // What we got from forward_comm (node feature of ghosts)
     x_ghost = torch::split_with_sizes(
@@ -411,7 +524,7 @@ void PairE3GNNParallel::compute(int eflag, int vflag) {
     auto extra_x = torch::zeros({extra_size, x_dim}, FLOAT_TYPE.device(device));
     x_comm = torch::cat({x_local, x_ghost, extra_x}, 0).to(device_comm);
 
-    comm_brick->reverse_comm(this); // completes x_local
+    reverse_comm_gnn(); // completes x_local
 
     // now x_local is complete (dE_dx), become next grads_output(with
     // self_conn_grads)
@@ -712,11 +825,9 @@ void PairE3GNNParallel::notify_proc_ids(const int *sendproc, const int *recvproc
 
 void PairE3GNNParallel::comm_preprocess() {
   assert(!comm_preprocess_done);
-  CommBrick *comm_brick = dynamic_cast<CommBrick *>(comm);
-
   // fake lammps communication call to preprocess index
   // gives complete comm_index_pack, unpack_forward, and extra_graph_idx_map
-  comm_brick->forward_comm(this);
+  forward_comm_gnn();
 
   std::map<int, std::set<int>> already_met_map;
   for (int comm_phase = 0; comm_phase < 6; comm_phase++) {
@@ -758,7 +869,7 @@ void PairE3GNNParallel::comm_preprocess() {
   comm_preprocess_done = true;
 }
 
-// called from comm_brick if comm_preprocess_done is false
+// called from forward_comm_gnn if comm_preprocess_done is false
 void PairE3GNNParallel::pack_forward_init(int n, int *list_send,
                                           int comm_phase) {
   std::vector<long> &idx_map = comm_index_pack_forward[comm_phase];
@@ -797,7 +908,7 @@ void PairE3GNNParallel::pack_forward_init(int n, int *list_send,
   }
 }
 
-// called from comm_brick if comm_preprocess_done is false
+// called from forward_comm_gnn if comm_preprocess_done is false
 void PairE3GNNParallel::unpack_forward_init(int n, int first, int comm_phase) {
   std::vector<long> &idx_map = comm_index_unpack_forward[comm_phase];
 
