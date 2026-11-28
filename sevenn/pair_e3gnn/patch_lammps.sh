@@ -115,19 +115,19 @@ fi
 # the KOKKOS package. Probe the header instead of comparing version strings.
 lammps_version=$(grep "#define LAMMPS_VERSION" $lammps_root/src/version.h | awk '{print $3, $4, $5}' | tr -d '"')
 lammps_update=$(grep "#define LAMMPS_UPDATE" $lammps_root/src/version.h | cut -d'"' -f2)
-# Stable lines this patch was built and checked on (run 0 + MD vs a reference, e3gnn/parallel vs serial):
-# 2Aug2023 update3/update4, 29Aug2024 update4, 22Jul2025 update6, feature release patch_2Sep2026. Updates within a
-# stable line are bug-fix only, so every update of these lines is treated as verified. Keep in sync with the test matrix.
-verified_versions=("2 Aug 2023" "29 Aug 2024" "22 Jul 2025" "2 Sep 2026")
-echo "Verified LAMMPS releases: stable_2Aug2023, stable_29Aug2024, stable_22Jul2025 (all updates), patch_2Sep2026"
+# Releases this patch was built and checked on (tests/lammps_tests, d3 and jet/d3 against each other):
+# 2Aug2023 update3, 29Aug2024 update4, 22Jul2025 update6, 30Sep2026 update1, feature releases patch_2Sep2026 and
+# patch_13Nov2026. Updates within a stable line are bug-fix only, so every update of these lines is treated as verified.
+verified_versions=("2 Aug 2023" "29 Aug 2024" "22 Jul 2025" "2 Sep 2026" "30 Sep 2026" "13 Nov 2026")
+echo "Verified LAMMPS releases: stable_2Aug2023, stable_29Aug2024, stable_22Jul2025, stable_30Sep2026 (all updates), patch_2Sep2026, patch_13Nov2026"
 if [[ ! " ${verified_versions[*]/%/;} " == *" $lammps_version;"* ]]; then
     echo "WARNING: LAMMPS $lammps_version${lammps_update:+ $lammps_update} is not a verified release." >&2
     echo "WARNING: The patch should still apply (no core file is overwritten), but check the build and a run 0 against a verified build." >&2
 fi
 if grep -q 'forward_comm(class Pair \*, int size' $lammps_root/src/comm.h; then
-    echo "Detected LAMMPS $lammps_version: e3gnn, e3gnn/parallel, d3; ML-IAP (mliap/kk) available with PKG_KOKKOS"
+    echo "Detected LAMMPS $lammps_version: e3gnn, e3gnn/parallel, d3, jet/d3; ML-IAP (mliap/kk) available with PKG_KOKKOS"
 else
-    echo "Detected LAMMPS $lammps_version: e3gnn, e3gnn/parallel, d3; ML-IAP needs LAMMPS >= 22 Jul 2025 with PKG_KOKKOS"
+    echo "Detected LAMMPS $lammps_version: e3gnn, e3gnn/parallel, d3, jet/d3; ML-IAP needs LAMMPS >= 22 Jul 2025 with PKG_KOKKOS"
 fi
 
 ###########################################
@@ -157,7 +157,7 @@ cp $SCRIPT_DIR/pair_e3gnn_oeq_autograd.cpp $lammps_root/src/  # TODO: set this a
 if [ "$d3_support" -ne 0 ]; then
 cat >> $lammps_root/cmake/CMakeLists.txt << "EOF"
 
-# --- SevenNet: pair_d3 (CUDA) ---
+# --- SevenNet: pair_d3, pair_jet_d3 (CUDA) ---
 # Real SASS for Ada (89) and Hopper (90) unless the caller passes -DCMAKE_CUDA_ARCHITECTURES.
 # Keep this before find_package(Torch): torch's cuda.cmake sets CMAKE_CUDA_ARCHITECTURES to OFF.
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
@@ -165,9 +165,10 @@ if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
 endif()
 enable_language(CUDA)
 find_package(CUDAToolkit REQUIRED)
-target_sources(lammps PRIVATE ${LAMMPS_SOURCE_DIR}/pair_d3.cu)
+target_sources(lammps PRIVATE ${LAMMPS_SOURCE_DIR}/pair_d3.cu ${LAMMPS_SOURCE_DIR}/pair_jet_d3.cu)
 set_target_properties(lammps PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 set_source_files_properties(${LAMMPS_SOURCE_DIR}/pair_d3.cu PROPERTIES COMPILE_OPTIONS "-fmad=false;-O3")
+set_source_files_properties(${LAMMPS_SOURCE_DIR}/pair_jet_d3.cu PROPERTIES COMPILE_OPTIONS "-O3;--use_fast_math")
 target_link_libraries(lammps PUBLIC CUDA::cudart CUDA::cuda_driver)
 EOF
 fi
@@ -255,6 +256,9 @@ if [ "$d3_support" -ne 0 ]; then
 cp $SCRIPT_DIR/pair_d3.cu $lammps_root/src/
 cp $SCRIPT_DIR/pair_d3.h $lammps_root/src/
 cp $SCRIPT_DIR/pair_d3_pars.h $lammps_root/src/
+# pair_style jet/d3: same parameter table (pair_d3_pars.h)
+cp $SCRIPT_DIR/pair_jet_d3.cu $lammps_root/src/
+cp $SCRIPT_DIR/pair_jet_d3.h $lammps_root/src/
 
 fi
 
@@ -284,7 +288,7 @@ if [ "$enable_jet" -eq 1 ]; then
     echo
 fi
 if [ "$d3_support" -ne 0 ]; then
-    echo "  - Copied contents of pair_d3 to $lammps_root/src/"
+    echo "  - Copied contents of pair_d3 and pair_jet_d3 to $lammps_root/src/"
     echo "  - Patched CMakeLists.txt: include CUDA"
     echo
 fi
